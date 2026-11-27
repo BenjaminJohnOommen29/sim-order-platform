@@ -5,7 +5,7 @@ import com.telecom.sim_order_platform.dto.CreateOrderResponse;
 import com.telecom.sim_order_platform.dto.OrderResponse;
 import com.telecom.sim_order_platform.model.OrderStatus;
 import com.telecom.sim_order_platform.model.SimOrder;
-import com.telecom.sim_order_platform.repository.InMemoryOrderRepository;
+import com.telecom.sim_order_platform.repository.OrderRepository;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
@@ -15,9 +15,9 @@ import java.util.function.Function;
 @Service
 public class OrderService {
 
-    private final InMemoryOrderRepository orderRepository;
+    private final OrderRepository orderRepository;
 
-    public OrderService(InMemoryOrderRepository orderRepository){
+    public OrderService(OrderRepository orderRepository){
         this.orderRepository = orderRepository;
     }
 
