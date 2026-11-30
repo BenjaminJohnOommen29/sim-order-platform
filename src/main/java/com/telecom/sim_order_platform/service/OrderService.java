@@ -16,6 +16,13 @@ import java.util.function.Function;
 public class OrderService {
 
     private final OrderRepository orderRepository;
+    //final - Cannot be reassigned after initialization
+    /*
+    Keyword	 -----  Field	---------------------------- Method
+    static	        Shared class-level state    	    No implicit object context
+    final	        Prevents reassignment	            Prevents overriding or hiding
+    static final	Shared, non-reassignable field  	Class-level method that cannot be hidden
+     */
 
     public OrderService(OrderRepository orderRepository){
         this.orderRepository = orderRepository;

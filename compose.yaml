@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: sim-order-postgres
+
+    environment:
+      POSTGRES_DB: ${DB_NAME:?DB_NAME must be set} # :? means -> If the variable is unset or empty, terminate with an error and display the supplied message.
+      POSTGRES_USER: ${DB_USERNAME:?DB_USERNAME must be set}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
+
+    ports:
+      - "127.0.0.1:5432:5432"
+
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+volumes:
+  postgres-data:
+    name: sim-order-postgres-data
+    external: true
+    #This is telling Docker Compose that - this volume is managed outside your project. You can use it, but you are not responsible for creating or deleting it.
+    #So it won't delete the Volume with "docker compose down -v"

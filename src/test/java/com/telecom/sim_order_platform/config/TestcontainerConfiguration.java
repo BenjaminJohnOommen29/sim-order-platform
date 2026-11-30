@@ -28,10 +28,16 @@ public class AppConfigTest {
  */
 @TestConfiguration(proxyBeanMethods = false)
 public class TestcontainerConfiguration {
-
+    /*
     @Bean //Used when we want to register a Bean where class belongs to an external library
-    //Means - not our code to add @Component.
-    @ServiceConnection // Used when app depends on external infrastructure services.don
+    Means - not our code to add @Component.
+
+    @ServiceConnection // Used when app depends on external infrastructure services.
+    It provides Spring Boot with the connection details of the Testcontainers-managed PostgreSQL instance, taking precedence over our configured datasource properties.
+    So DB user name password unset chytalum it will give automatically for this test
+    */
+    @Bean
+    @ServiceConnection
     PostgreSQLContainer postgreSQLContainer() {
         return new PostgreSQLContainer("postgres:17");
     }

@@ -2532,3 +2532,479 @@ the implemented business features work correctly.
 
 A test should represent one behaviour, not necessarily
 one assertion.
+
+# Java & Spring — Learning Checkpoint: API Integration Testing and Java Fundamentals
+
+## 1. Spring Boot API Testing Strategies
+
+| Approach | Application context | Real business components | Real HTTP network |
+|---|---|---|---|
+| @WebMvcTest | MVC slice | Usually mocked | No |
+| @SpringBootTest + @AutoConfigureMockMvc | Full | Yes | No |
+| @SpringBootTest(webEnvironment = RANDOM_PORT) | Full | Yes | Yes |
+
+### Our choice
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@Import(TestcontainersConfiguration.class)
+
+Request execution:
+
+MockMvc
+↓
+Spring MVC / Validation
+↓
+Controller
+↓
+Service / Domain
+↓
+Repository
+↓
+Hibernate / JDBC
+↓
+PostgreSQL
+
+MockMvc simulates servlet requests without requiring a running HTTP server.
+
+Despite its name, MockMvc does not imply that business components are mocked.
+
+Why choose it?
+- Tests the actual application layers together.
+- Verifies serialization, validation and exception handling.
+- Avoids starting an HTTP server.
+- Works with real PostgreSQL through Testcontainers.
+
+Limitation: Does not verify actual network communication.
+
+Use RANDOM_PORT when real HTTP communication is important.
+
+
+## 2. MockMvc, MvcResult and JsonPath
+
+MockMvc executes simulated HTTP requests.
+
+```java
+MvcResult result = mockMvc.perform(post("/api/orders")
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(requestBody))
+    .andExpect(status().isCreated())
+    .andReturn();
+```
+
+MvcResult provides access to the executed request, response,
+handler and resolved exception.
+
+```java
+String responseBody = result.getResponse()
+        .getContentAsString();
+
+String orderId = JsonPath.read(responseBody, "$.orderId");
+```
+
+JSONPath:
+- $ represents the root document.
+- $.orderId accesses the orderId property.
+
+JsonPath vs Jackson:
+- JsonPath: extract individual properties.
+- Jackson: deserialize complete JSON objects.
+
+Choose JsonPath for targeted extraction without creating
+unnecessary DTO objects.
+
+Trade-off: JSONPath expressions are validated at runtime.
+
+
+## 3. Testing the External API Contract
+
+Raw JSON:
+
+```java
+String requestBody = """
+        {
+            "customerId": "customer-101",
+            "simType": "PHYSICAL",
+            "planCode": "PLAN-5G"
+        }
+        """;
+```
+
+Alternative: construct a Java DTO and serialize it using Jackson.
+
+Why choose raw JSON?
+- Makes the external API contract explicit.
+- Independent of the internal DTO definition.
+- Can detect accidental changes to API property names.
+
+Trade-off:
+- Manual JSON construction becomes cumbersome for large payloads.
+- Serialization handles escaping more reliably.
+
+
+## 4. URI Template Variables
+
+Prefer:
+
+```java
+get("/api/orders/{orderId}", orderId)
+```
+
+Over:
+
+```java
+get("/api/orders/" + orderId)
+```
+
+Benefits:
+- Separates the URI structure from its arguments.
+- Supports multiple path variables.
+- Handles URI encoding during expansion.
+
+
+## 5. API Error Contracts
+
+HTTP 400 Bad Request:
+- Request input violates validation requirements.
+- Example: empty customerId.
+
+HTTP 409 Conflict:
+- Request conflicts with the current resource state.
+- Example: activating an order in CREATED status.
+
+Machine-readable error response:
+
+```json
+{
+    "error": "INVALID_ORDER_STATE_TRANSITION",
+    "message": "Order cannot be activated from CREATED"
+}
+```
+
+Prefer asserting stable error codes rather than exact
+human-readable messages.
+
+Clients can make decisions based on error codes without
+parsing exception messages.
+
+Negative API tests should verify both:
+- Expected HTTP error response.
+- Absence of unwanted database changes.
+
+
+## 6. Test Helpers vs @BeforeEach
+
+@BeforeEach:
+- Setup required by every test.
+- Example: cleaning database records.
+
+Private helper:
+- Setup required by specific test scenarios.
+- Example: creating an order before testing retrieval.
+
+```java
+private String createTestOrder(String customerId)
+        throws Exception {
+    // Create order through API and return generated ID.
+}
+```
+
+Test structure:
+
+```java
+// Arrange
+String orderId = createTestOrder("customer-103");
+
+// Act and Assert
+mockMvc.perform(post("/api/orders/{orderId}/activate", orderId))
+        .andExpect(status().isConflict());
+```
+
+Design principle:
+Extract repeated setup logic, but keep the primary behaviour
+under test explicit.
+
+Do not create test data automatically when some tests
+require an empty database.
+
+Tests must not depend on another test's execution order.
+
+
+## 7. Normal Imports vs Static Imports
+
+Normal import makes a type accessible by its simple name.
+
+```java
+import org.junit.jupiter.api.Assertions;
+
+Assertions.assertEquals(expected, actual);
+```
+
+Static import makes a static member accessible without
+qualifying it with its class name.
+
+```java
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+assertEquals(expected, actual);
+```
+
+Both invoke the same underlying method.
+
+Static imports support static methods and fields.
+
+```java
+import static org.springframework.http.MediaType.APPLICATION_JSON;
+```
+
+Why use static imports?
+- Improves readability in JUnit, Mockito and MockMvc.
+- Reduces repetitive class names.
+
+Trade-off: excessive static imports can obscure the origin
+of methods and fields.
+
+Imports do not change runtime behaviour or performance.
+
+
+## 8. Static Fields vs Instance Fields
+
+```java
+class Employee {
+    static String companyName = "Telecom";
+    String employeeName;
+}
+```
+
+Conceptual illustration:
+
+Employee class
+companyName = "Telecom"  ← Shared
+|
++----+----+
+|         |
+Employee A  Employee B
+name=John   name=Alex
+
+Static field:
+- One shared field per loaded class.
+- Changing it affects the shared value visible to all instances.
+
+Instance field:
+- Separate storage for each object.
+- Different objects can hold different values.
+
+Prefer accessing static members through the class name.
+
+Static does not imply immutability or thread safety.
+
+
+## 9. Static Methods vs Instance Methods
+
+```java
+class Employee {
+    static String companyName;
+    String employeeName;
+
+    static String getCompanyName() {
+        return companyName;
+    }
+
+    String getEmployeeName() {
+        return this.employeeName;
+    }
+}
+```
+
+Static method:
+- No object required.
+- No implicit this reference.
+- Cannot directly access instance fields.
+
+Instance method:
+- Requires an object.
+- Has an implicit this reference.
+- Can access instance and static members.
+
+Important:
+Both static and instance methods share their method code.
+Java does not duplicate instance method code for every object.
+
+e1.getEmployeeName() → this refers to e1
+e2.getEmployeeName() → this refers to e2
+
+Static methods can access instance members if an object
+reference is explicitly supplied.
+
+Static methods are hidden, not overridden.
+
+
+## 10. The final Keyword
+
+| Declaration | Meaning |
+|---|---|
+| final field | Cannot be reassigned |
+| final method | Cannot be overridden or hidden |
+| final class | Cannot be extended |
+
+Combining static and final:
+
+| Field declaration | Shared | Reassignable |
+|---|---|---|
+| String name | No | Yes |
+| final String employeeId | No | No |
+| static String companyName | Yes | Yes |
+| static final int MAX_EMPLOYEES | Yes | No |
+
+static and final are independent concepts.
+
+A static final method:
+- Requires no object context.
+- Cannot be hidden by a subclass.
+
+Java constant naming convention:
+
+```java
+private static final int MAX_RETRIES = 3;
+```
+
+
+## 11. Final Reference vs Object Immutability
+
+```java
+static final List<String> EMPLOYEES = new ArrayList<>();
+```
+
+Allowed:
+
+```java
+EMPLOYEES.add("John");
+```
+
+Not allowed:
+
+```java
+EMPLOYEES = new ArrayList<>();
+```
+
+Illustration:
+
+final reference ───────→ Mutable ArrayList
+Fixed                  Contents can change
+
+final prevents reference reassignment.
+It does not make the referenced object immutable.
+
+An unmodifiable list:
+
+```java
+static final List<String> EMPLOYEES =
+        List.of("John", "Alex");
+```
+
+List.of prevents structural modification.
+It does not guarantee deep immutability of mutable elements.
+
+Project example:
+
+```java
+private final OrderRepository orderRepository;
+```
+
+Why final but not static?
+- Dependency cannot be reassigned after construction.
+- Each service instance can receive its own dependency.
+- Supports constructor injection and independent testing.
+
+
+## 12. Java Text Blocks and String Formatting
+
+Text blocks were introduced in Java 15.
+
+```java
+String json = """
+        {
+            "customerId": "customer-101"
+        }
+        """;
+```
+
+Useful for JSON, SQL, XML and other multiline strings.
+
+String.formatted():
+
+```java
+String message = "Customer: %s".formatted(customerId);
+```
+
+Common format specifiers:
+
+| Specifier | Meaning |
+|---|---|
+| %s | String representation |
+| %d | Decimal integer |
+| %f | Floating-point number |
+| %.2f | Two decimal places |
+| %% | Literal percentage sign |
+
+Kotlin equivalent:
+
+```kotlin
+val message = "Customer: $customerId"
+```
+
+String formatting does not automatically escape JSON values.
+Prefer serialization for arbitrary or complex input.
+
+
+## 13. Java Numeric Literals
+
+| Literal | Type |
+|---|---|
+| 0 | int |
+| 0L | long |
+| 0.0 | double |
+| 0.0F | float |
+
+PostgreSQL COUNT(*) returns BIGINT.
+
+```java
+Long orderCount = jdbcTemplate.queryForObject(
+        "SELECT COUNT(*) FROM sim_orders",
+        Long.class
+);
+
+assertEquals(0L, orderCount);
+```
+
+Use matching numerical types to avoid unintended
+type conversions or assertion overload selection.
+
+
+## 14. Maven Regression Testing
+
+```bash
+./mvnw test
+```
+
+Compiles as necessary and executes tests.
+
+```bash
+./mvnw clean test
+```
+
+Removes previous build output before recompiling and testing.
+
+Simplified lifecycle:
+
+clean
+↓
+compile
+↓
+test-compile
+↓
+test (Maven Surefire)
+
+Use targeted tests during development for fast feedback.
+Use the complete regression suite at implementation
+and refactoring milestones.
