@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
-@Repository
+//@Repository
 public class InMemoryOrderRepository implements OrderRepository{
 
     private final Map<String, SimOrder> orders = new ConcurrentHashMap<>(); //Normal hashmap is not thread safe - Concurrent calls from two customers might fail

@@ -2151,3 +2151,384 @@ manually in a test.
 registered unless multiple active implementations are needed.
 
 ---
+
+# Java & Spring — Learning Checkpoint: Testcontainers and Integration Testing
+
+## 1. Testing Strategy and Infrastructure Fidelity
+
+```text
+Unit tests          → Individual business logic
+Integration tests   → Real components working together
+API integration     → HTTP + business logic + persistence
+```
+
+| Approach | Best suited for | Limitation |
+|---|---|---|
+| Mockito | Isolated behaviour | Does not verify real infrastructure |
+| In-memory repository | Business workflows | No SQL or database transactions |
+| H2 | Lightweight database testing | Behaviour differs from PostgreSQL |
+| Testcontainers | Real infrastructure testing | Docker dependency and startup cost |
+
+**Decision:** Use PostgreSQL Testcontainers because database-specific
+transactions, constraints and locking behaviour matter to our application.
+
+Mocks complement integration tests; they do not replace them.
+
+---
+
+## 2. Testcontainers Lifecycle
+
+Testcontainers provisions disposable infrastructure through Docker.
+
+```text
+Spring Test Context
+        ↓
+Testcontainers
+        ↓
+Docker Engine
+        ↓
+Temporary PostgreSQL
+        ↓
+Flyway migrations
+        ↓
+Integration tests
+```
+
+Benefits:
+- No manually provisioned test database.
+- Same database engine as the application.
+- Dynamically allocated host ports.
+- Isolation from development data.
+- Reproducible local and CI testing.
+
+Docker must still be running.
+
+**Lifecycle decision:** Spring-managed container beans rather than
+JUnit-managed containers, allowing the container lifecycle to align
+with the Spring application context.
+
+---
+
+## 3. Test Configuration and Bean Registration
+
+```java
+@TestConfiguration(proxyBeanMethods = false)
+public class TestcontainersConfiguration {
+
+    @Bean
+    @ServiceConnection
+    PostgreSQLContainer postgresContainer() {
+        return new PostgreSQLContainer("postgres:17");
+    }
+}
+```
+
+```java
+@SpringBootTest
+@Import(TestcontainersConfiguration.class)
+class OrderPersistenceIntegrationTest {
+}
+```
+
+| Annotation | Responsibility |
+|---|---|
+| @SpringBootTest | Loads the full application context |
+| @TestConfiguration | Defines test-specific configuration |
+| @Import | Includes additional configuration |
+| @Bean | Registers a method's returned object as a bean |
+| @ServiceConnection | Supplies infrastructure connection details |
+
+@Bean is useful when registering third-party classes that we cannot
+annotate with @Component.
+
+---
+
+## 4. Configuration Method Proxying
+
+```java
+@Bean
+Engine engine() {
+    return new Engine();
+}
+
+@Bean
+Car car() {
+    return new Car(engine());
+}
+```
+
+With proxyBeanMethods = true:
+
+```text
+Spring-managed Engine ──→ Car
+       Object A           uses Object A
+```
+
+With proxyBeanMethods = false:
+
+```text
+Spring-managed Engine     Car
+       Object A           uses Object B
+```
+
+Without proxying, a direct method call behaves like ordinary Java
+and creates another Engine instance.
+
+Preferred alternative:
+
+```java
+@Bean
+Car car(Engine engine) {
+    return new Car(engine);
+}
+```
+
+Spring injects the managed dependency through the method parameter.
+
+**Decision:** Disable configuration method proxying when direct
+inter-bean method interception is unnecessary.
+
+This setting has nothing to do with database isolation or
+whether Spring beans are singletons.
+
+---
+
+## 5. @ServiceConnection vs @DynamicPropertySource
+
+```text
+PostgreSQLContainer
+        ↓
+@ServiceConnection
+        ↓
+JdbcConnectionDetails
+        ↓
+DataSource auto-configuration
+        ↓
+Test PostgreSQL
+```
+
+Service connection details take precedence over corresponding
+connection properties during supported auto-configuration.
+
+The original application.properties values are not modified.
+
+Other application settings, such as Hibernate schema validation,
+continue to apply.
+
+Alternative:
+
+```java
+@DynamicPropertySource
+static void configureDatabase(DynamicPropertyRegistry registry) {
+    registry.add("spring.datasource.url", container::getJdbcUrl);
+    registry.add("spring.datasource.username", container::getUsername);
+    registry.add("spring.datasource.password", container::getPassword);
+}
+```
+
+| @ServiceConnection | @DynamicPropertySource |
+|---|---|
+| Automatic connection details | Explicit property registration |
+| Less boilerplate | Greater flexibility |
+| Supported infrastructure types | Arbitrary dynamic properties |
+
+@ServiceConnection is not PostgreSQL-specific.
+It also supports services such as RabbitMQ, Kafka, Redis and MongoDB.
+
+**Decision:** Use @ServiceConnection without duplicating application
+properties or introducing an unnecessary test profile.
+
+---
+
+## 6. Independent Database Verification
+
+```text
+Feature execution               Verification
+
+OrderService                    JUnit
+     ↓                            ↓
+Repository                     JdbcTemplate
+     ↓                            ↓
+Hibernate                      Direct SQL
+     ↓                            ↓
+         Real PostgreSQL
+```
+
+Example:
+
+```java
+CreateOrderResponse response = orderService.createOrder(request);
+
+String status = jdbcTemplate.queryForObject(
+    "SELECT status FROM sim_orders WHERE order_id = ?",
+    String.class,
+    response.orderId()
+);
+
+assertEquals("CREATED", status);
+```
+
+Why not only verify the service response?
+
+A service could return a successful response without actually
+persisting the changes.
+
+Why not only retrieve through the same repository?
+
+Incorrect write and read mappings could potentially conceal
+each other's mistakes.
+
+**Decision:** Verify important persisted values independently
+using SQL.
+
+Trade-off: Tests become coupled to the database schema.
+
+### JdbcTemplate methods
+
+| Method | Purpose |
+|---|---|
+| queryForObject() | Retrieve one mapped result |
+| queryForMap() | Retrieve one row as Map<String, Object> |
+| update() | Execute INSERT, UPDATE or DELETE |
+
+JdbcTemplate handles JDBC resource management, parameter binding
+and SQL exception translation.
+
+---
+
+## 7. Test Infrastructure vs Test Data Isolation
+
+These are separate problems.
+
+Infrastructure isolation:
+Development PostgreSQL != Test PostgreSQL
+
+Data isolation:
+Test A must not influence Test B.
+
+A shared Testcontainers database can accumulate records
+across test methods.
+
+| Strategy | Advantage | Trade-off |
+|---|---|---|
+| @Transactional rollback | Convenient and fast | Can mask missing application transactions |
+| Explicit SQL cleanup | Preserves application transaction boundaries | Cleanup must be maintained |
+| Fresh container per test | Strong isolation | Expensive startup |
+
+Our approach:
+
+```java
+@BeforeEach
+void cleanDatabase() {
+    jdbcTemplate.update("DELETE FROM sim_orders");
+}
+```
+
+**Decision:** Explicit cleanup because upcoming transaction and
+concurrency tests must exercise real application transaction
+boundaries.
+
+Important:
+- Cleanup must target only the dedicated test database.
+- Tests must establish their own prerequisites.
+- Shared database cleanup requires coordination if tests run in parallel.
+- Foreign-key relationships must be considered as the schema grows.
+
+---
+
+## 8. Transactional Tests Can Hide Defects
+
+Without a test-managed transaction:
+
+```text
+Test
+  ↓
+Service
+  ↓
+Application transaction boundaries
+  ↓
+Committed database state
+```
+
+With @Transactional on the test:
+
+```text
+BEGIN test transaction
+    Service operation A
+    Service operation B
+ROLLBACK
+```
+
+The surrounding test transaction could make operations appear
+atomic even when the application itself lacks the necessary
+transaction boundary.
+
+It may also defer Hibernate writes until flushing.
+
+**Decision:** Avoid test-level @Transactional for tests intended
+to verify actual commits, rollbacks and concurrent operations.
+
+Transactional tests remain useful when these behaviours are
+not the subject of the test.
+
+---
+
+## 9. Negative Testing and Side Effects
+
+A failed operation should be tested for both:
+
+1. Expected exception.
+2. Absence of unwanted persisted changes.
+
+```java
+assertThrows(
+    InvalidOrderStateTransitionException.class,
+    () -> orderService.reserveInventory(orderId)
+);
+
+assertEquals("INVENTORY_RESERVED", persistedStatus);
+```
+
+Domain validation is not the same as transaction rollback.
+
+Domain validation:
+Reject operation before database modification.
+
+Transaction rollback:
+Undo uncommitted modifications after a failure.
+
+A test that verifies an exception before any write occurs
+does not prove that transaction rollback works.
+
+---
+
+## 10. DELETE vs TRUNCATE in PostgreSQL
+
+| DELETE | TRUNCATE |
+|---|---|
+| Supports WHERE | Removes all rows |
+| Row-level deletion | Empties the table |
+| Generally less restrictive locking | ACCESS EXCLUSIVE lock |
+| Slower for large datasets | Generally faster for large datasets |
+
+Both support transaction rollback in PostgreSQL.
+
+**Decision:** DELETE for our small test dataset.
+Avoid unnecessary optimisation.
+
+---
+
+## 11. Application Startup vs Feature Verification
+
+contextLoads():
+Verifies application context initialization, bean wiring,
+database connectivity and schema initialization.
+
+Feature integration test:
+Verifies actual business operations and persisted results.
+
+A successful application startup does not prove that
+the implemented business features work correctly.
+
+A test should represent one behaviour, not necessarily
+one assertion.
