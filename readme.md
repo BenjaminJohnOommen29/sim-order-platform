@@ -84,3 +84,9 @@ docker compose down
 ```
 
 Database records are retained in the external named volume.
+
+----------------------
+
+To run the project from terminal:
+
+./mvnw clean spring-boot:run

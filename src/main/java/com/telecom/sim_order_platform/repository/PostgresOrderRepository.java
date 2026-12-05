@@ -37,12 +37,23 @@ public class PostgresOrderRepository implements OrderRepository{
     @Override
     public Optional<SimOrder> findById(String orderId) {
         return jpaRepository.findById(orderId)
-                .map(entity -> new SimOrder(
-                        entity.getOrderId(), //This is where getters we created in Repositories are being useful
-                        entity.getCustomerId(),
-                        entity.getSimType(),
-                        entity.getPlanCode(),
-                        entity.getStatus()
-                ));
+                .map(this::toDomain);
+    }
+
+    @Override
+    public Optional<SimOrder> findByIdForUpdate(String orderId) {
+        return jpaRepository.findByOrderIdForUpdate(orderId)
+                .map(this::toDomain);
+    }
+
+
+    private SimOrder toDomain(SimOrderEntity entity) {
+        return new SimOrder(
+                entity.getOrderId(),
+                entity.getCustomerId(),
+                entity.getSimType(),
+                entity.getPlanCode(),
+                entity.getStatus()
+        );
     }
 }

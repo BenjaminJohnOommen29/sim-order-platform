@@ -7,6 +7,7 @@ import com.telecom.sim_order_platform.model.OrderStatus;
 import com.telecom.sim_order_platform.model.SimOrder;
 import com.telecom.sim_order_platform.repository.OrderRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Optional;
 import java.util.UUID;
@@ -23,9 +24,11 @@ public class OrderService {
     final	        Prevents reassignment	            Prevents overriding or hiding
     static final	Shared, non-reassignable field  	Class-level method that cannot be hidden
      */
+    private final InventoryService inventoryService;
 
-    public OrderService(OrderRepository orderRepository){
+    public OrderService(OrderRepository orderRepository, InventoryService inventoryService){
         this.orderRepository = orderRepository;
+        this.inventoryService = inventoryService;
     }
 
     public CreateOrderResponse createOrder(CreateOrderRequest request){
@@ -60,25 +63,49 @@ public class OrderService {
     }
 
 
+    @Transactional
     public Optional<OrderResponse> reserveInventory(String orderId) {
-        return transitionOrder(orderId, SimOrder::markInventoryReserved);
-        //SimOrder::markInventoryReserved == order -> order.markInventoryReserved()
-    }
 
+        return orderRepository.findByIdForUpdate(orderId).map(
+                order -> {
+                    SimOrder updatedOrder = order.markInventoryReserved();
+
+                    inventoryService.reserveInventory( //Joins the existing transaction
+                            order.orderId(),
+                            order.simType()
+                    );
+
+                    orderRepository.save(updatedOrder);
+
+                    return new OrderResponse(
+                            updatedOrder.orderId(),
+                            updatedOrder.customerId(),
+                            updatedOrder.simType(),
+                            updatedOrder.planCode(),
+                            updatedOrder.status()
+                    );
+                });
+
+        // OLD CODE:
+        // return transitionOrder(orderId, SimOrder::markInventoryReserved);
+        //SimOrder::markInventoryReserved =means: order -> order.markInventoryReserved()
+    }
+    @Transactional
     public Optional<OrderResponse> confirmOrder(String orderId) {
-        return transitionOrder(orderId, SimOrder::markConfirmed);
+        return transitionOrder(orderId, SimOrder::markConfirmed); //method reference operator ::
     }
 
-
+    @Transactional
     public Optional<OrderResponse> dispatchOrder(String orderId) {
         return transitionOrder(orderId, SimOrder::markDispatched);
     }
 
-
+    @Transactional
     public Optional<OrderResponse> activateOrder(String orderId) {
         return transitionOrder(orderId, SimOrder::markActivated);
     }
 
+    @Transactional
     public Optional<OrderResponse> rejectOrder(String orderId) {
         return transitionOrder(orderId, SimOrder::markRejected);
     }
@@ -87,7 +114,7 @@ public class OrderService {
     //---------------------------------------------------------------//
 
     private Optional<OrderResponse> transitionOrder(String orderId, Function<SimOrder,SimOrder> transition){
-        return orderRepository.findById(orderId)
+        return orderRepository.findByIdForUpdate(orderId)
                 .map(order -> {
                     SimOrder updatedOrder =  transition.apply(order);
                     orderRepository.save(updatedOrder);

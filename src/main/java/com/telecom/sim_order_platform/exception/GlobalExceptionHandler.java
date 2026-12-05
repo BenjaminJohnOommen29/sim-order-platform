@@ -37,5 +37,16 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
     }
 
+    @ExceptionHandler(InsufficientInventoryException.class)
+    public ResponseEntity<Map<String, String>> handleInsufficientInventory(
+            InsufficientInventoryException ex) {
+
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Map.of(
+                        "error", "INSUFFICIENT_INVENTORY",
+                        "message", ex.getMessage()
+                ));
+    }
+
 
 }

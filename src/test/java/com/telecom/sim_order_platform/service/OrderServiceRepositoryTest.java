@@ -11,17 +11,20 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 
 
 class OrderServiceRepositoryTest {
 
     private OrderService service;
 
+
     @BeforeEach
     void setUp() {
         InMemoryOrderRepository repository = new InMemoryOrderRepository(); //Actual repository - not mockito
-        service = new OrderService(repository); //Actual service injecting repository in it
-    }
+        InventoryService inventoryService = mock(InventoryService.class);
+        service = new OrderService(repository,inventoryService); //Actual service injecting repository in it + mock inventory service
+    }//This test is to verify order lifecycle behaviour without requiring a database. Therefore mock is enough which does nothing.
 
     @Test
     void reserveInventory_shouldPersistUpdatedStatus() {

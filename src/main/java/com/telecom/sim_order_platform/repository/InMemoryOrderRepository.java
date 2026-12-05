@@ -23,4 +23,10 @@ public class InMemoryOrderRepository implements OrderRepository{
         return Optional.ofNullable(orders.get(orderId));
     }
 
+    @Override
+    public Optional<SimOrder> findByIdForUpdate(String orderId) {
+        // Supports sequential tests only; does not provide transaction-scoped locking.
+        return findById(orderId);
+    }
+
 }

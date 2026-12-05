@@ -3008,3 +3008,1672 @@ test (Maven Surefire)
 Use targeted tests during development for fast feedback.
 Use the complete regression suite at implementation
 and refactoring milestones.
+
+# Java & Spring — Learning Checkpoint: Docker Compose and Configuration Management
+
+## 1. Container Lifecycle vs Data Lifecycle
+
+A container's writable layer survives a stop/start but is lost
+when the container is removed.
+
+A named volume exists independently of the container.
+
+```text
+Original container ──┐
+                     ├── Named volume (database files)
+Replacement container┘
+```
+
+A replacement container can access existing data by mounting
+the same named volume.
+
+- Container restart ≠ container replacement.
+- Data persistence ≠ data backup.
+- Never run two independent PostgreSQL instances against
+  the same database data directory simultaneously.
+
+## 2. Docker Compose — Declarative Infrastructure
+
+`docker run` describes how to start an individual container.
+
+Docker Compose describes the desired infrastructure in a
+version-controlled YAML configuration.
+
+```yaml
+services:
+  postgres:
+    image: postgres:17
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+```
+
+Why Compose?
+
+- Reproducible infrastructure.
+- Easier developer onboarding.
+- Centralized configuration.
+- Management of multiple services and networks.
+
+Compose manages infrastructure configuration but does not
+automatically guarantee production readiness or high availability.
+
+## 3. Managed vs External Named Volumes
+
+```yaml
+volumes:
+  postgres-data:
+    name: sim-order-postgres-data
+    external: true
+```
+
+| Operation | Managed volume | External volume |
+|---|---|---|
+| Compose up | Creates if missing | Must already exist |
+| Compose down | Retained | Retained |
+| Compose down -v | Removed | Retained |
+
+We chose an external volume to separate database storage
+ownership from the Compose project lifecycle.
+
+Trade-off: the volume must be provisioned separately.
+
+```bash
+docker volume create sim-order-postgres-data
+```
+
+External volumes are not protected against explicit deletion
+using Docker volume management commands.
+
+## 4. Port Binding and Network Exposure
+
+```yaml
+ports:
+  - "127.0.0.1:5432:5432"
+```
+
+Format:
+
+```text
+Host IP : Host port : Container port
+```
+
+Binding to 127.0.0.1 restricts published database access
+to the local host.
+
+Publishing only `5432:5432` normally binds the port to all
+host interfaces.
+
+Expose infrastructure only where access is required.
+
+## 5. Externalized Configuration
+
+Avoid hardcoding environment-specific configuration and
+credentials inside application code.
+
+```properties
+spring.datasource.url=jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME}
+spring.datasource.username=${DB_USERNAME}
+spring.datasource.password=${DB_PASSWORD}
+```
+
+Benefits:
+
+- Build once, deploy across environments.
+- Change configuration without rebuilding the application.
+- Separate credentials from source code.
+
+Externalized configuration is not the same as encrypted
+secret storage.
+
+Production systems should use appropriate secret management.
+
+## 6. .env vs .env.example
+
+| File | Purpose | Git |
+|---|---|---|
+| .env | Actual local configuration | Ignored |
+| .env.example | Required configuration template | Committed |
+
+```bash
+cp .env.example .env
+```
+
+Docker Compose automatically reads `.env` for interpolation.
+
+Spring Boot does not automatically read `.env`.
+
+`.env.example` is not consumed automatically by either tool.
+It exists for documentation and developer onboarding.
+
+Adding a file to `.gitignore` does not remove credentials
+that were previously committed to Git history.
+
+## 7. Docker Compose Variable Interpolation
+
+| Syntax | Behaviour |
+|---|---|
+| ${VAR} | Substitute value |
+| ${VAR:-default} | Default if unset or empty |
+| ${VAR-default} | Default if unset |
+| ${VAR:?message} | Fail if unset or empty |
+| ${VAR?message} | Fail if unset |
+
+Example:
+
+```yaml
+POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
+```
+
+The `:?` operator triggers the failure.
+The remaining text is the custom error message.
+
+This implements fail-fast configuration validation.
+
+Do not confuse Compose and Spring placeholder syntax:
+
+```text
+Compose: ${DB_HOST:-localhost}
+Spring:  ${DB_HOST:localhost}
+```
+
+## 8. Environment Variables and Process Inheritance
+
+A shell variable is not automatically available to child
+processes unless exported.
+
+```bash
+set -a
+source .env
+set +a
+
+./mvnw spring-boot:run
+```
+
+```text
+Shell
+  └── Maven
+        └── Spring Boot JVM
+```
+
+- set -a: automatically export subsequently assigned variables.
+- source: execute the file in the current shell.
+- set +a: disable automatic exporting.
+
+Only source trusted, shell-compatible files.
+
+IntelliJ run configurations provide environment variables
+to the launched process independently of terminal configuration.
+
+When execution is delegated to Maven, verify which run
+configuration actually launches the application.
+
+## 9. Configuration Precedence
+
+Configuration may come from multiple sources.
+
+Simplified Spring Boot precedence (highest first):
+
+```text
+Command-line arguments
+        ↓
+Java system properties
+        ↓
+OS environment variables
+        ↓
+application.properties
+```
+
+Docker Compose shell environment variables can also override
+values supplied through `.env`.
+
+When troubleshooting configuration, check the effective
+configuration and the actual process receiving it.
+
+## 10. PostgreSQL Initialization vs Runtime Configuration
+
+The PostgreSQL Docker image uses:
+
+- POSTGRES_DB
+- POSTGRES_USER
+- POSTGRES_PASSWORD
+
+These initialize the database when the data directory is empty.
+
+Changing these variables does not automatically change existing
+database users, passwords or databases in a persisted volume.
+
+Existing credentials must be changed through appropriate
+database administration operations.
+
+## 11. Smoke Tests vs Regression Tests
+
+Smoke test:
+Quick verification of essential functionality following an
+infrastructure change or deployment.
+
+Regression test:
+Verification that previously implemented functionality
+continues to work after changes.
+
+Our infrastructure verification strategy:
+
+- Verify persisted records survive container replacement.
+- Verify application connectivity through the REST API.
+- Stop the development database.
+- Remove local database environment variables.
+- Run the complete automated test suite.
+
+Testcontainers and @ServiceConnection allow integration
+tests to provision their own database infrastructure.
+
+This reduces environmental dependencies and supports
+reproducible CI/CD execution.
+
+# Java & Spring — Learning Checkpoint: Open Session in View (OSIV)
+
+## 1. Lazy Loading
+
+Hibernate can defer loading associated entities until their
+data is actually required.
+
+Consider an order associated with a customer:
+
+```java
+@Entity
+public class SimOrderEntity {
+
+    @Id
+    private String orderId;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    private CustomerEntity customer;
+}
+```
+
+Illustration:
+
+```text
+SimOrderEntity                 CustomerEntity
++------------------+           +------------------+
+| orderId: 101     |           | customerId: 501  |
+| customer: 501    |---------->| name: Alex       |
+| status: CREATED  |           | email: ...       |
++------------------+           +------------------+
+    Loaded first                Loaded when needed
+```
+
+```java
+SimOrderEntity order = repository.findById(orderId)
+        .orElseThrow();
+
+// Customer details may not have been loaded yet.
+
+String name = order.getCustomer().getName();
+
+// Hibernate may execute an additional SQL query.
+```
+
+Lazy loading avoids retrieving unnecessary associated data.
+
+However, loading an unfetched relationship normally requires
+an available persistence context.
+
+## 2. Open Session in View (OSIV)
+
+OSIV keeps the persistence context open throughout web
+request processing, even after the service transaction ends.
+
+Spring Boot enables it by default in typical JPA web
+applications.
+
+### OSIV Enabled
+
+```text
+HTTP request
+     |
+     v
+Controller                 |
+     |                     |
+     v                     | Persistence
+Service                    | context
+     |                     | remains
+     v                     | OPEN
+Repository                 |
+     |                     |
+     v                     |
+Transaction ends           |
+     |                     |
+     v                     |
+Controller / JSON          |
+serialization              |
+     |                     |
+     | Additional SQL      |
+     | queries possible    |
+     v                     |
+HTTP response              |
+                           v
+                    Context closes
+```
+
+Benefit:
+Unloaded relationships can still be retrieved after the
+service transaction has completed.
+
+Drawback:
+Database queries may occur outside the intended transaction
+boundary, including during JSON serialization.
+
+An open persistence context does not mean that a database
+transaction remains active throughout the entire request.
+
+### OSIV Disabled
+
+Assuming a service-level transaction:
+
+```text
+HTTP request
+     |
+     v
+Controller
+     |
+     v
+Service              <--- Persistence context opens
+     |                         |
+     v                         | OPEN
+Repository                     |
+     |                         |
+     v                         |
+Transaction ends     <--- Persistence context closes
+     |
+     v
+Controller / JSON
+serialization
+     |
+     v
+HTTP response
+```
+
+Accessing an unfetched relationship after the persistence
+context closes may cause:
+
+LazyInitializationException
+
+Already loaded data remains accessible.
+
+## 3. Why Disable OSIV?
+
+OSIV provides convenience but can hide inefficient or
+unexpected database access.
+
+Consider retrieving 100 orders and accessing their associated
+customer details during response serialization.
+
+```sql
+SELECT * FROM sim_orders;
+
+SELECT * FROM customers WHERE id = 1;
+SELECT * FROM customers WHERE id = 2;
+SELECT * FROM customers WHERE id = 3;
+-- Additional queries...
+```
+
+This is known as the N+1 query problem.
+
+```text
+Uncontrolled lazy loading:
+
+1 query to retrieve orders
++
+100 queries to retrieve customers
+=
+101 queries
+
+
+Explicit fetch join:
+
+1 query to retrieve orders and customers
+=
+1 query
+```
+
+Illustrative example assuming 100 distinct customers,
+without caching or batch fetching.
+
+OSIV does not directly cause the N+1 problem, and disabling
+OSIV alone does not solve it.
+
+Appropriate fetching strategies are still required.
+
+### Trade-offs
+
+| OSIV enabled | OSIV disabled |
+|---|---|
+| Convenient lazy loading | Explicit data retrieval |
+| Queries may occur outside service transactions | Better control over transaction boundaries |
+| Can hide inefficient queries | Unfetched relationships must be handled deliberately |
+| Less predictable database access | More predictable database access |
+
+## 4. Preferred Approach — Transaction Boundaries and DTOs
+
+Retrieve the required data within the service transaction
+and return an independent DTO.
+
+Illustrative example:
+
+```java
+@Transactional(readOnly = true)
+public OrderResponse getOrder(String orderId) {
+
+    SimOrderEntity order =
+            repository.findById(orderId).orElseThrow();
+
+    return new OrderResponse(
+        order.getOrderId(),
+        order.getCustomer().getName()
+    );
+}
+```
+
+The customer details are accessed while the persistence
+context is still available.
+
+The controller receives the required values rather than
+a Hibernate-managed entity.
+
+This prevents response serialization from triggering
+additional lazy-loading queries through that entity.
+
+For collections of orders, consider appropriate fetching
+strategies such as:
+
+- Fetch joins
+- Entity graphs
+- DTO projections
+- Batch fetching
+
+## 5. Relevance to Our Project
+
+Our existing architecture separates persistence entities,
+domain models and API response DTOs.
+
+```text
++--------------------------+
+|       PostgreSQL         |
++--------------------------+
+             |
+             v
++--------------------------+
+|      SimOrderEntity      |
+| Persistence representation|
++--------------------------+
+             |
+             v
++--------------------------+
+|         SimOrder         |
+| Independent domain model |
++--------------------------+
+             |
+             v
++--------------------------+
+|      OrderResponse       |
+|     API response DTO     |
++--------------------------+
+             |
+             v
++--------------------------+
+|       JSON response      |
+| No Hibernate dependency  |
++--------------------------+
+```
+
+We do not expose JPA entities directly through our REST API.
+
+Our current entity also has no lazy-loaded relationships.
+
+Therefore, OSIV provides little benefit to our current
+implementation.
+
+Recommended configuration:
+
+```properties
+spring.jpa.open-in-view=false
+```
+
+Architectural decision:
+Prefer explicit transaction boundaries and deliberate
+database access over implicit lazy loading throughout
+an HTTP request.
+
+Implementation deferred to Sprint 4, alongside transaction
+management and database concurrency.
+
+---
+
+# Java & Spring — Learning Checkpoint: Transactions, Concurrency and Data Integrity
+
+## 1. Inventory Modelling and Database Design
+
+Our inventory reservation involves three database tables:
+
+| Table | Responsibility |
+|---|---|
+| sim_orders | Order lifecycle |
+| sim_inventory | Available stock by SIM type |
+| inventory_reservations | Records inventory allocated to orders |
+
+Important database constraints:
+
+- UNIQUE(order_id): Prevent multiple reservations for one order.
+- CHECK(available_quantity >= 0): Prevent negative inventory.
+- CHECK(quantity > 0): Prevent invalid reservation quantities.
+- Foreign keys: Ensure referenced orders and inventory exist.
+
+### Natural Key vs Surrogate Key
+
+| Natural Key | Surrogate Key |
+|---|---|
+| Meaningful business identifier | Artificial identifier |
+| Example: simType | Example: generated UUID |
+| May change if business meaning changes | Independent of business meaning |
+
+We use simType as the inventory primary key because it
+uniquely identifies each inventory category in our current model.
+
+### Foreign Keys vs JPA Associations
+
+A database foreign key does not require a JPA relationship
+such as @ManyToOne.
+
+We store orderId and simType directly in reservation entities
+to avoid unnecessary coupling between persistence models.
+
+Trade-off: Related entities must be retrieved explicitly.
+
+### Instant vs LocalDateTime
+
+- Instant: Represents a specific point on the UTC timeline.
+- LocalDateTime: Represents a date and time without timezone information.
+
+We use Instant for reservation timestamps because events
+must be unambiguously identifiable across timezones.
+
+### Flyway Lessons
+
+- Versioned seed migrations execute once, not on every startup.
+- Migration filenames require the double underscore separator.
+- Enable strict migration naming validation:
+
+```properties
+spring.flyway.validate-migration-naming=true
+```
+
+## 2. ACID and Transaction Management
+
+Inventory reservation requires three operations:
+
+1. Deduct available inventory.
+2. Create a reservation record.
+3. Update order status.
+
+All three must succeed or all three must roll back.
+
+| ACID | Meaning |
+|---|---|
+| Atomicity | All operations succeed or none take effect |
+| Consistency | Preserve defined integrity rules |
+| Isolation | Control interactions between concurrent transactions |
+| Durability | Committed changes survive failures within durability guarantees |
+
+Atomicity does not guarantee correct business logic.
+
+Deducting two SIMs for a single reservation could be atomic
+but still violate business consistency.
+
+### Spring vs PostgreSQL
+
+Spring manages transaction boundaries and resources.
+PostgreSQL provides database transaction guarantees.
+
+Conceptually, without Spring:
+
+```java
+connection.setAutoCommit(false);
+
+try {
+    deductInventory(connection);
+    createReservation(connection);
+    updateOrderStatus(connection);
+
+    connection.commit();
+} catch (Exception e) {
+    connection.rollback();
+    throw e;
+}
+```
+
+Spring abstracts this infrastructure through @Transactional.
+
+Participating operations use shared transactional resources,
+including the associated database connection.
+
+## 3. Spring Transaction Proxies
+
+@Transactional is metadata, not executable transaction logic.
+
+Spring provides transaction management through a proxy.
+
+```text
+Caller
+  |
+  v
+Spring Proxy
+  |-- Begin transaction
+  |
+  v
+Target Service Method
+  |
+  v
+Spring Proxy
+  |-- Commit or rollback
+  |
+  v
+Caller
+```
+
+### Self-Invocation Problem
+
+```java
+public void processOrder() {
+    reserveInventory();
+}
+
+@Transactional
+public void reserveInventory() {
+    // Database operations
+}
+```
+
+Calling processOrder() results in an internal call to
+this.reserveInventory(), bypassing the Spring proxy.
+
+Therefore, the inner annotation does not establish
+a transactional boundary for that invocation.
+
+An existing outer transaction can still remain active.
+
+Solutions:
+
+- Annotate the externally invoked service method.
+- Move the transactional operation into another Spring bean.
+- Use TransactionTemplate for programmatic transaction management.
+
+Similar proxy limitations apply to @Async and @Cacheable.
+
+### Thread-Bound Transactions
+
+Spring's imperative transaction management binds resources
+to the executing thread.
+
+```text
+Thread A → Transaction A → Connection A
+Thread B → Transaction B → Connection B
+```
+
+A transaction does not automatically propagate to a newly
+created thread or an ExecutorService worker.
+
+Each worker calling a transactional Spring service can
+establish its own transaction.
+
+## 4. Transaction Propagation and Rollback
+
+| Propagation | Behaviour |
+|---|---|
+| REQUIRED | Join existing transaction or create one |
+| REQUIRES_NEW | Suspend existing transaction and start an independent one |
+| MANDATORY | Require an existing transaction |
+
+REQUIRED is the default.
+
+Our implementation:
+
+```text
+OrderService.reserveInventory()
+    BEGIN transaction
+        |
+        InventoryService.reserveInventory()
+            Joins existing transaction
+        |
+        Update order
+    COMMIT
+```
+
+Why not REQUIRES_NEW?
+
+Inventory changes could commit independently even if
+the outer order transaction subsequently fails.
+
+MANDATORY is an alternative when an operation must
+never execute independently of an existing transaction.
+
+### Default Rollback Rules
+
+| Exception | Default behaviour |
+|---|---|
+| RuntimeException | Rollback |
+| Error | Rollback |
+| Checked exception | Commit unless configured otherwise |
+
+Override using:
+
+```java
+@Transactional(rollbackFor = Exception.class)
+```
+
+Catching an exception without propagating it may allow
+the transaction to commit unless marked rollback-only.
+
+### Java Failure vs Database Failure
+
+Java-originated failure:
+Spring intercepts the exception and requests rollback.
+
+Database-originated failure:
+PostgreSQL rejects the database operation or commit,
+and the failure propagates through JDBC and Spring.
+
+### Additional Transaction Settings
+
+- isolation: Controls transaction isolation level.
+- timeout: Limits transaction duration where supported.
+- readOnly: An optimisation hint, not a universal write prohibition.
+
+## 5. JPA Dirty Checking
+
+Hibernate tracks changes to managed entities.
+
+```java
+SimInventoryEntity inventory =
+        inventoryRepository.findBySimTypeForUpdate(simType)
+                .orElseThrow();
+
+inventory.reserveOne();
+```
+
+An explicit save() is unnecessary because the inventory
+entity is managed within the active persistence context.
+
+Hibernate detects the change and generates an UPDATE
+during flushing.
+
+This differs from our immutable SimOrder domain model,
+which requires explicitly persisting its updated representation.
+
+## 6. PostgreSQL Transaction Behaviour and MVCC
+
+### Autocommit vs Explicit Transactions
+
+Without an explicit transaction block, PostgreSQL normally
+executes each statement within its own transaction.
+
+```sql
+BEGIN;
+
+UPDATE sim_inventory
+SET available_quantity = 99
+WHERE sim_type = 'PHYSICAL';
+
+ROLLBACK;
+```
+
+Explicit transactions allow multiple SQL statements
+to succeed or fail together.
+
+### Aborted Transaction State
+
+When a SQL statement fails inside a PostgreSQL transaction,
+the transaction generally enters an aborted state.
+
+Subsequent statements fail until the transaction is rolled
+back or recovered through an appropriate savepoint.
+
+### MVCC
+
+Multi-Version Concurrency Control allows transactions
+to read appropriate row versions during concurrent updates.
+
+Example:
+
+```text
+Initial inventory = 100
+
+Transaction A updates inventory to 99 without committing.
+
+Transaction A reads: 99
+Transaction B reads: 100
+
+Transaction A commits.
+
+Transaction B's next READ COMMITTED query reads: 99
+```
+
+Ordinary SELECT queries can generally continue while
+another transaction holds a row-level write lock.
+
+### Isolation Anomalies
+
+| Anomaly | Meaning |
+|---|---|
+| Dirty read | Read another transaction's uncommitted changes |
+| Non-repeatable read | Same row returns different values |
+| Phantom read | Repeated query returns a different matching row set |
+
+### PostgreSQL Isolation Levels
+
+| Level | Behaviour |
+|---|---|
+| READ UNCOMMITTED | Behaves like READ COMMITTED |
+| READ COMMITTED | Each statement sees an appropriate committed snapshot |
+| REPEATABLE READ | Stable transaction snapshot; prevents phantom reads |
+| SERIALIZABLE | Successful transactions behave like serial execution |
+
+PostgreSQL defaults to READ COMMITTED.
+
+Spring Isolation.DEFAULT uses the database default.
+
+REPEATABLE READ and SERIALIZABLE may produce serialization
+failures requiring transaction retries.
+
+Higher isolation does not eliminate every need for
+application-level concurrency design.
+
+## 7. Lost Updates
+
+```text
+Initial inventory = 100
+
+Transaction A reads 100
+Transaction B reads 100
+
+A calculates 99
+B calculates 99
+
+A writes 99
+B writes 99
+
+Actual inventory:   99
+Expected inventory: 98
+```
+
+One deduction is effectively lost.
+
+Important distinction:
+
+```sql
+-- Write a previously calculated value
+UPDATE sim_inventory
+SET available_quantity = 99
+WHERE sim_type = 'PHYSICAL';
+
+-- Perform arithmetic inside the database
+UPDATE sim_inventory
+SET available_quantity = available_quantity - 1
+WHERE sim_type = 'PHYSICAL';
+```
+
+Java-side decrement followed by a Hibernate UPDATE is
+not necessarily equivalent to database-side arithmetic.
+
+Under PostgreSQL READ COMMITTED, concurrent database-side
+arithmetic updates can operate on the latest row version.
+
+However, arithmetic alone does not prevent overselling.
+An availability condition or other protection is required.
+
+## 8. Concurrency Control Strategies
+
+### Pessimistic Locking
+
+Acquire a database lock before validating and modifying data.
+
+```sql
+SELECT *
+FROM sim_inventory
+WHERE sim_type = 'PHYSICAL'
+FOR UPDATE;
+```
+
+Spring Data JPA:
+
+```java
+@Lock(LockModeType.PESSIMISTIC_WRITE)
+@Query("""
+        SELECT i FROM SimInventoryEntity i
+        WHERE i.simType = :simType
+        """)
+Optional<SimInventoryEntity> findBySimTypeForUpdate(
+        @Param("simType") String simType);
+```
+
+The competing transaction waits for the lock to be released.
+
+The lock belongs to the database transaction,
+not the Java object or repository.
+
+- PESSIMISTIC_READ: Shared-style locking.
+- PESSIMISTIC_WRITE: Exclusive-style locking.
+
+Locks are normally released when the transaction ends.
+
+### Optimistic Locking
+
+```java
+@Version
+private Long version;
+```
+
+Conceptually:
+
+```sql
+UPDATE sim_inventory
+SET available_quantity = 99,
+    version = 6
+WHERE sim_type = 'PHYSICAL'
+AND version = 5;
+```
+
+If another transaction has already changed the version,
+zero rows are updated and an optimistic locking failure occurs.
+
+No upfront pessimistic lock is required, although the
+database UPDATE still acquires appropriate write locks.
+
+Retry, when appropriate, using a fresh transaction.
+
+### Atomic Conditional Update
+
+```sql
+UPDATE sim_inventory
+SET available_quantity = available_quantity - 1
+WHERE sim_type = 'PHYSICAL'
+AND available_quantity > 0;
+```
+
+Affected rows:
+
+- 1: Reservation deduction successful.
+- 0: No matching available inventory.
+
+PostgreSQL READ COMMITTED re-evaluates the condition
+against the updated row after waiting for a competing writer.
+
+Spring Data JPA can implement this using @Modifying and JPQL.
+
+Bulk updates bypass normal entity dirty checking and
+may leave existing managed entities stale.
+
+### Choosing a Strategy
+
+| Strategy | Advantage | Trade-off |
+|---|---|---|
+| Pessimistic | Explicit protection before validation | Lock waiting and deadlocks |
+| Optimistic | Suitable when conflicts are infrequent | Conflict handling and retries |
+| Atomic update | Efficient for simple conditional counters | Less expressive for complex domain workflows |
+
+Our choice: pessimistic locking because it provides explicit
+concurrency protection while preserving domain-oriented validation.
+
+The alternatives were studied but not implemented or benchmarked.
+
+## 9. Order Locking vs Inventory Locking
+
+Different locks protect different business invariants.
+
+| Scenario | Protection |
+|---|---|
+| Two orders competing for the last SIM | Inventory lock |
+| Same order attempting two reservations | Order lock |
+| Reservation competing with rejection | Order lock |
+
+### Reservation vs Rejection Race Condition
+
+Without order locking:
+
+```text
+A reads order: CREATED
+B reads order: CREATED
+
+A validates reservation
+B validates rejection
+
+A deducts inventory and creates reservation
+A commits INVENTORY_RESERVED
+
+B saves REJECTED using previously validated state
+```
+
+Possible inconsistent result:
+
+```text
+Order status: REJECTED
+Available inventory: 99
+Reservation records: 1
+```
+
+Solution: acquire the order lock before validating
+the lifecycle transition.
+
+The second transaction then validates against the
+latest committed order state.
+
+All conflicting lifecycle operations follow this rule.
+
+Ordinary GET requests do not require these write locks.
+
+## 10. Idempotency and Defence in Depth
+
+Scenario:
+
+1. Reservation succeeds.
+2. Client does not receive the response.
+3. Client retries the reservation.
+
+Inventory must not be deducted again.
+
+Our protection layers:
+
+```text
+Order lock
+    ↓
+Domain state validation
+    ↓
+Inventory lock
+    ↓
+Database constraints
+    ↓
+Shared transaction boundary
+```
+
+The UNIQUE(order_id) constraint provides an additional
+database-level defence against duplicate reservations.
+
+If duplicate insertion fails after inventory deduction,
+the shared transaction must roll back that deduction.
+
+Idempotency concerns the intended effect of an operation,
+not necessarily identical HTTP responses.
+
+Our implementation prevents duplicate reservation effects,
+but does not implement idempotency keys or replay the
+original successful response.
+
+## 11. Deadlocks
+
+```text
+Transaction A locks PHYSICAL
+Transaction B locks ESIM
+
+A waits for ESIM
+B waits for PHYSICAL
+
+Circular dependency → Deadlock
+```
+
+PostgreSQL detects the deadlock and aborts one transaction.
+
+SQLSTATE: 40P01
+
+Lock contention is waiting.
+Deadlock is circular waiting.
+
+### Lock Upgrade Deadlock
+
+Two transactions acquire shared locks on the same row.
+
+Both subsequently request exclusive locks.
+
+Each may wait for the other to release its shared lock,
+creating a deadlock.
+
+### Prevention and Recovery
+
+- Acquire locks in a consistent order.
+- Keep transactions short.
+- Avoid remote calls while holding database locks.
+- Retry appropriate transient failures using fresh transactions.
+- Use bounded retries, backoff and jitter.
+
+Our lock acquisition order:
+
+```text
+Order → Inventory
+```
+
+Consistent ordering reduces deadlock risk but does not
+guarantee that every possible deadlock is eliminated.
+
+Automatic retries are not implemented yet.
+
+## 12. Connection Pool Sizing and Scalability
+
+Thread pools and connection pools manage different resources.
+
+```text
+Request / Worker Threads
+          ↓
+    HikariCP Pool
+          ↓
+      PostgreSQL
+```
+
+200 requests simultaneously requiring database connections
+with a pool size of 10:
+
+- Up to 10 requests hold connections.
+- Remaining requests may wait for a connection.
+
+A transaction waiting for a database lock can continue
+occupying its connection.
+
+### Theoretical Throughput
+
+Throughput ≈ connections / connection holding time in seconds
+
+| Connections | Holding time | Ideal transactions/sec |
+|---|---|---|
+| 10 | 20 ms | 500 |
+| 10 | 100 ms | 100 |
+| 10 | 200 ms | 50 |
+
+These are theoretical estimates, not measured benchmarks.
+
+Actual throughput depends on database CPU, I/O, query
+performance, contention and application behaviour.
+
+Increasing pool size can eventually reduce throughput
+by overloading the database.
+
+### Horizontal Scaling
+
+```text
+4 application instances × 10 connections
+= Up to 40 database connections
+```
+
+Connection limits must be considered across all instances,
+not only within one application.
+
+### HikariCP vs PgBouncer
+
+| HikariCP | PgBouncer |
+|---|---|
+| Application-side JDBC connection pool | External PostgreSQL connection pooler |
+| Reuses application connections | Can multiplex client connections onto fewer server connections |
+| Normally one pool per DataSource | Can serve multiple application instances |
+
+```text
+Application A → HikariCP ──┐
+Application B → HikariCP ──┼── PgBouncer → PostgreSQL
+Application C → HikariCP ──┘
+```
+
+PgBouncer transaction pooling returns server connections
+for reuse after transactions finish.
+
+Session-specific database features require compatibility checks.
+
+PgBouncer was studied but not implemented.
+
+## 13. Java Concurrency — ExecutorService and Future
+
+### ExecutorService
+
+```java
+ExecutorService executor =
+        Executors.newFixedThreadPool(2);
+```
+
+Manages reusable worker threads.
+
+The standard fixed thread pool uses an unbounded task queue.
+
+| Interface | Method | Return value | Checked exceptions |
+|---|---|---|---|
+| Runnable | run() | void | Not declared |
+| Callable<T> | call() | T | Supported |
+
+### Future
+
+```java
+Future<Optional<OrderResponse>> attempt =
+        executor.submit(
+            () -> orderService.reserveInventory(orderId)
+        );
+
+Optional<OrderResponse> response =
+        attempt.get(10, TimeUnit.SECONDS);
+```
+
+Future represents the eventual result of an asynchronous task,
+not the worker thread itself.
+
+- submit(): Schedules a task without waiting for completion.
+- get(): Waits for completion if necessary.
+- ExecutionException: Wraps an exception thrown by the task.
+- getCause(): Retrieves the underlying exception.
+- TimeoutException: Waiting limit exceeded; task is not cancelled.
+- isDone(): True after success, failure or cancellation.
+- cancel(true): Attempts cancellation and interruption.
+
+Calling get() sequentially does not serialize tasks
+that have already been submitted.
+
+### Nested Generic Types
+
+```java
+Future<Optional<OrderResponse>>
+```
+
+Future: Has the asynchronous operation completed?
+
+Optional: Did the completed operation return an order?
+
+These represent two independent concerns.
+
+## 14. CountDownLatch
+
+A synchronization mechanism that allows threads to wait
+until a counter reaches zero.
+
+```java
+CountDownLatch readyLatch = new CountDownLatch(2);
+CountDownLatch startLatch = new CountDownLatch(1);
+```
+
+Our concurrent test coordination:
+
+```text
+Step 1: Test thread submits both workers.
+
+Step 2: Worker A signals ready.
+        readyLatch: 2 → 1
+        Worker A waits at startLatch.
+
+Step 3: Worker B signals ready.
+        readyLatch: 1 → 0
+        Worker B waits at startLatch.
+
+Step 4: Test thread's readyLatch.await() completes.
+        Test thread releases startLatch: 1 → 0
+
+Step 5: Both workers can execute their operations.
+
+Step 6: Test thread collects results using Future.get().
+```
+
+Worker execution order may vary.
+
+### Important Methods
+
+- countDown(): Decrements the count without blocking.
+- await(): Blocks until the count reaches zero.
+- Timed await(): Returns true if released before timeout.
+- CountDownLatch is one-shot and cannot be reset.
+
+```java
+if (!startLatch.await(10, TimeUnit.SECONDS)) {
+    throw new IllegalStateException("Start signal timed out");
+}
+```
+
+Ten seconds is the maximum waiting duration,
+not a mandatory delay.
+
+Latches coordinate worker starts. They do not guarantee
+simultaneous execution, commits or actual database contention.
+
+## 15. ExecutorService Cleanup
+
+| Method | Behaviour |
+|---|---|
+| shutdown() | Reject new tasks; allow submitted tasks to finish |
+| shutdownNow() | Attempt to interrupt active tasks |
+| awaitTermination() | Wait for executor termination |
+
+Use finally to clean up even if a test fails.
+
+```java
+finally {
+    startLatch.countDown();
+    executor.shutdownNow();
+
+    assertTrue(
+        executor.awaitTermination(10, TimeUnit.SECONDS)
+    );
+}
+```
+
+Why verify termination?
+
+An unfinished worker could continue modifying the database
+while the next test resets its fixtures.
+
+shutdownNow() does not guarantee immediate termination.
+Interruption is cooperative.
+
+## 16. Additional Java and Spring Concepts
+
+### Upper-Bounded Wildcard
+
+```java
+Class<? extends Throwable> expectedException
+```
+
+Accepts class objects representing Throwable or its subclasses.
+
+Example:
+
+```java
+InsufficientInventoryException.class
+```
+
+.class returns a class object, not an exception instance.
+
+Useful for reusable exception verification:
+
+```java
+assertInstanceOf(
+    expectedException,
+    exception.getCause()
+);
+```
+
+Kotlin comparison: Class<out Throwable>
+
+### Boolean XOR
+
+```java
+assertTrue(firstSucceeded != secondSucceeded);
+```
+
+| First | Second | Exactly one succeeds |
+|---|---|---|
+| true | true | false |
+| true | false | true |
+| false | true | true |
+| false | false | false |
+
+Equivalent to the boolean XOR operator (^).
+
+### Ternary Operator
+
+```java
+String winningOrderId =
+        firstSucceeded ? firstOrderId : secondOrderId;
+```
+
+Kotlin equivalent:
+
+```kotlin
+val winningOrderId =
+    if (firstSucceeded) firstOrderId else secondOrderId
+```
+
+### Spring Data Derived Queries
+
+```java
+Optional<InventoryReservationEntity> findByOrderId(
+        String orderId);
+```
+
+Spring Data derives the query from the method name
+and corresponding entity property.
+
+Optional is appropriate when the result contains
+at most one matching entity.
+
+### JPQL vs SQL
+
+| JPQL | SQL |
+|---|---|
+| Entity names | Database table names |
+| Java property names | Database column names |
+| Entity-oriented queries | Relational queries |
+
+```java
+@Query("""
+        SELECT i FROM SimInventoryEntity i
+        WHERE i.simType = :simType
+        """)
+```
+
+The alias i must be declared.
+
+A missing alias caused repository query validation to fail,
+preventing Spring's application context from starting.
+
+Mock-based tests passed because they did not initialise
+the actual Spring Data repository.
+
+### Mockito Constructor Injection
+
+@InjectMocks attempts constructor injection using compatible
+available mocks, rather than their declaration order.
+
+It generally attempts the largest constructor first.
+
+It does not recursively construct the entire Spring dependency
+graph or provide transactional proxy behaviour.
+
+Missing dependencies can result in null constructor arguments.
+
+Explicit constructor injection is preferable when
+automatic mock injection becomes ambiguous.
+
+## 17. Transaction Rollback Integration Testing
+
+A business validation failure before any database write
+does not prove rollback works.
+
+We deliberately force a database failure after the
+reservation changes have been made.
+
+### PostgreSQL Deferred Constraint Trigger
+
+```sql
+CREATE CONSTRAINT TRIGGER reservation_failure_trigger
+AFTER INSERT ON inventory_reservations
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION fail_reservation_for_test();
+```
+
+The test trigger:
+
+1. Checks that inventory has been deducted.
+2. Checks that the order status has been updated.
+3. Raises an intentional exception at commit.
+
+```sql
+RAISE EXCEPTION 'Forced reservation failure for test';
+```
+
+Default PostgreSQL SQLSTATE for RAISE EXCEPTION: P0001.
+
+Why deferred instead of immediate?
+
+An immediate trigger could fail before Hibernate has
+flushed all pending entity changes.
+
+The deferred trigger allows verification that the expected
+database changes occurred before commit was rejected.
+
+### Expected Final Database State
+
+| Data | After rollback |
+|---|---|
+| Available inventory | 100 |
+| Reservation records | 0 |
+| Order status | CREATED |
+
+The trigger exists only in the test database and is
+removed during test cleanup.
+
+Validate the intended failure using its SQLSTATE and
+specific error message, rather than accepting any exception.
+
+This test verifies the shared application transaction
+boundary and database atomicity during commit failure.
+
+It does not independently prove Spring's default rollback
+behaviour for Java-originated runtime exceptions.
+
+## 18. Concurrent Integration Testing
+
+### Test Scenarios
+
+| Scenario | Expected result |
+|---|---|
+| Insufficient inventory | No reservation or status change |
+| Sequential duplicate reservation | No additional deduction |
+| Two orders competing for one SIM | Exactly one succeeds |
+| Same order reserved concurrently | Exactly one succeeds |
+| Reservation competing with rejection | Exactly one valid transition succeeds |
+
+### Two Orders, One Available SIM
+
+Expected final state:
+
+- Inventory: 0.
+- Reservation records: 1.
+- Winning order: INVENTORY_RESERVED.
+- Losing order: CREATED.
+- Expected failure: InsufficientInventoryException.
+
+### Concurrent Duplicate Reservation
+
+Expected final state:
+
+- Inventory: 99.
+- Reservation records: 1.
+- Order: INVENTORY_RESERVED.
+- Expected failure: InvalidOrderStateTransitionException.
+
+### Reservation vs Rejection
+
+Both execution orders are valid.
+
+| Data | Reservation wins | Rejection wins |
+|---|---|---|
+| Order status | INVENTORY_RESERVED | REJECTED |
+| Inventory | 99 | 100 |
+| Reservations | 1 | 0 |
+
+The losing operation must fail with
+InvalidOrderStateTransitionException.
+
+Tests should accept every valid outcome rather than
+assume which worker executes first.
+
+### Reusable Concurrency Test Infrastructure
+
+Shared helper responsibilities:
+
+- Create worker threads.
+- Coordinate worker starts.
+- Collect Future results.
+- Validate expected exceptions.
+- Terminate worker threads.
+- Return operation outcomes.
+
+Individual tests retain their business-specific assertions.
+
+Unexpected exception types, missing responses and timeouts
+must fail the test rather than count as valid business failures.
+
+Limitation: coordinated starts increase the opportunity for
+concurrent execution but do not guarantee actual lock contention
+or cover every possible thread interleaving.
+
+## 19. Additional Database Testing Lessons
+
+### Fixture Cleanup
+
+Delete dependent records before parent records.
+
+```sql
+DELETE FROM inventory_reservations;
+DELETE FROM sim_orders;
+
+UPDATE sim_inventory
+SET available_quantity = 100
+WHERE sim_type = 'PHYSICAL';
+
+UPDATE sim_inventory
+SET available_quantity = 50
+WHERE sim_type = 'ESIM';
+```
+
+Reset inventory seed rows instead of deleting them because
+Flyway does not rerun applied versioned migrations.
+
+Concurrency fixtures must be committed before worker
+threads attempt to access them.
+
+### JdbcTemplate Additional Behaviour
+
+- execute(): Useful for DDL such as creating test triggers.
+- update(): Returns the number of affected rows.
+- queryForMap(): Requires exactly one matching row.
+
+queryForMap() fails if zero or multiple rows are returned.
+
+Use it when verifying that exactly one reservation exists
+and checking multiple column values.
+
+### Test Documentation
+
+Use a short block comment above complex test methods
+to explain the scenario and expected business outcome.
+
+Avoid comments that merely repeat individual code statements.
+
+---
+
+## Sprint 4 — Project Progress
+
+Implemented:
+
+- Inventory and reservation database models.
+- Flyway migrations V2–V4.
+- Transactional inventory reservation.
+- Inventory and order-level pessimistic locking.
+- Duplicate reservation protection.
+- Insufficient inventory handling.
+- Transaction rollback fault injection.
+- Three concurrent integration test scenarios.
+- Reusable concurrency test infrastructure.
+
+Studied but not implemented:
+
+- Optimistic locking.
+- Atomic conditional inventory updates.
+- Automatic transaction retries.
+- PgBouncer.
+- Idempotency keys and response replay.
+
+Regression verification:
+
+```text
+Command: ./mvnw clean verify
+
+Tests run: 28
+Failures: 0
+Errors: 0
+Skipped: 0
+
+BUILD SUCCESS
+Date: 5 December 2026
+```

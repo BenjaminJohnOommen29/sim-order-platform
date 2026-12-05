@@ -28,4 +28,6 @@ public interface OrderRepository {
     void save(SimOrder order);
 
     Optional<SimOrder> findById(String orderId);
+
+    Optional<SimOrder> findByIdForUpdate(String orderId);
 }

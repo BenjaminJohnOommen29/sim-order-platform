@@ -25,11 +25,22 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 public class OrderServiceTest {
 
-    @Mock
+    @Mock //Dependency declaration
     private InMemoryOrderRepository orderRepository;
 
-    @InjectMocks
+    @Mock//Dependency declaration
+    private InventoryService inventoryService;
+
+    @InjectMocks //Object creation -  - this creates a Java object of order service. Mockito matches the constructor parameters
+    //with the mocks available above and create the object of OrderService using those mocks input.
     private OrderService orderService;
+
+    /* Mockito Injection strategy:
+            Priority	Strategy
+                1	    Constructor injection — selects the largest constructor
+                2	    Setter injection
+                3	    Field injection
+     */
 
     @Test
     void createOrder_shouldReturnCreatedStatus() {
